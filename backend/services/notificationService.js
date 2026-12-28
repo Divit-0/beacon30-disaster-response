@@ -1,4 +1,4 @@
-const nodemailer = require('nodemailer');
+const BREVO_EMAIL_URL = 'https://api.brevo.com/v3/smtp/email';
 
 function escapeHtml(value) {
   return String(value ?? '')
@@ -10,8 +10,8 @@ function escapeHtml(value) {
 }
 
 /**
- * Emails all trusted contacts attached to an SOS request using Gmail via Nodemailer.
- * Gracefully logs and exits without throwing if credentials are missing or sending fails.
+ * Emails all trusted contacts attached to an SOS request over HTTPS via the Brevo REST API.
+ * Gracefully logs and exits without throwing if credentials are missing or a request fails.
  */
 async function sendTrustedContactAlerts(sos) {
   try {
@@ -25,12 +25,12 @@ async function sendTrustedContactAlerts(sos) {
       return { sent: 0, skipped: true };
     }
 
-    const emailUser = process.env.EMAIL_USER;
-    const emailPass = process.env.EMAIL_PASS;
+    const apiKey = process.env.BREVO_API_KEY;
+    const senderEmail = process.env.EMAIL_USER;
 
-    if (!emailUser || !emailPass) {
+    if (!apiKey || !senderEmail) {
       console.warn(
-        '[notificationService] EMAIL_USER or EMAIL_PASS is missing; skipping trusted contact email alerts.'
+        '[notificationService] BREVO_API_KEY or EMAIL_USER is missing; skipping trusted contact email alerts.'
       );
       return { sent: 0, skipped: true };
     }
@@ -47,35 +47,14 @@ async function sendTrustedContactAlerts(sos) {
     const triageScore = Number(sos.triageScore) || 0;
     const notes = sos.notes ? sos.notes.trim() : '';
 
-    const transporter = nodemailer.createTransport({
-      service: 'gmail',
-      auth: {
-        user: emailUser,
-        pass: emailPass,
-      },
-    });
-
     const subject = `URGENT SOS Alert — ${category} (Priority ${triageScore}/100)`;
 
     const results = await Promise.allSettled(
-      contacts.map((contact) => {
+      contacts.map(async (contact) => {
         const contactName = contact.name?.trim() || 'Trusted Contact';
-        const textLines = [
-          `Hello ${contactName},`,
-          '',
-          'An emergency SOS alert was triggered via Beacon30 and you are listed as a trusted contact.',
-          '',
-          `Category: ${category}`,
-          `People Needing Help: ${peopleCount}`,
-          `Medical Need: ${sos.hasMedicalNeed ? 'Yes' : 'No'}`,
-          `Triage Priority Score: ${triageScore}/100`,
-          notes ? `Notes: ${notes}` : null,
-          mapsUrl ? `Location: ${mapsUrl}` : 'Location: Unavailable',
-          '',
-          'Please check on them or coordinate with local emergency services.',
-        ].filter((line) => line !== null);
+        const contactEmail = contact.email.trim();
 
-        const html = `
+        const htmlContent = `
           <div style="font-family: Arial, sans-serif; color: #0f172a; line-height: 1.5; max-width: 560px;">
             <div style="background: #dc2626; color: #ffffff; padding: 14px 18px; border-radius: 10px 10px 0 0;">
               <h2 style="margin: 0; font-size: 18px;">Beacon30 Urgent SOS Alert</h2>
@@ -123,13 +102,39 @@ async function sendTrustedContactAlerts(sos) {
           </div>
         `;
 
-        return transporter.sendMail({
-          from: `"Beacon30 SOS" <${emailUser}>`,
-          to: contact.email.trim(),
-          subject,
-          text: textLines.join('\n'),
-          html,
+        const response = await fetch(BREVO_EMAIL_URL, {
+          method: 'POST',
+          headers: {
+            accept: 'application/json',
+            'content-type': 'application/json',
+            'api-key': apiKey,
+          },
+          body: JSON.stringify({
+            sender: {
+              name: 'Beacon30 Emergency Alert',
+              email: senderEmail,
+            },
+            to: [
+              {
+                email: contactEmail,
+                name: contactName,
+              },
+            ],
+            subject,
+            htmlContent,
+          }),
         });
+
+        if (!response.ok) {
+          const errorBody = await response.text();
+          throw new Error(
+            `Brevo API rejected request (${response.status} ${response.statusText}): ${errorBody}`
+          );
+        }
+
+        console.log(
+          `[notificationService] Sent SOS alert email to ${contactEmail} via Brevo (status ${response.status}).`
+        );
       })
     );
 
