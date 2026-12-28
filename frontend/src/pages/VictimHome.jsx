@@ -13,7 +13,6 @@ import {
   CheckCircle2,
   CloudOff,
   RefreshCw,
-  MessageCircle,
   BellRing,
 } from 'lucide-react';
 import api from '../services/api';
@@ -37,15 +36,6 @@ function loadSavedTrustedContacts() {
   } catch {
     return [];
   }
-}
-
-function buildWhatsAppUrl({ category, peopleCount, hasMedicalNeed, lat, lng }) {
-  const mapsUrl = `https://www.google.com/maps?q=${lat},${lng}`;
-  const medicalLine = hasMedicalNeed ? ' (Medical need: YES)' : '';
-  const text = `URGENT SOS via Beacon30: ${category} emergency for ${peopleCount} ${
-    peopleCount === 1 ? 'person' : 'people'
-  }${medicalLine}. My location: ${mapsUrl}`;
-  return `https://wa.me/?text=${encodeURIComponent(text)}`;
 }
 
 const DEMO_LOCATION = {
@@ -114,7 +104,7 @@ export default function VictimHome({ isOnline, onQueueChanged }) {
   const [gpsMessage, setGpsMessage] = useState('');
 
   const [submitting, setSubmitting] = useState(false);
-  const [feedback, setFeedback] = useState(null); // { type: 'sent' | 'queued' | 'error', text, notifiedCount, whatsappUrl }
+  const [feedback, setFeedback] = useState(null); // { type: 'sent' | 'queued' | 'error', text, notifiedCount }
   const [trustedContacts, setTrustedContacts] = useState(() =>
     loadSavedTrustedContacts()
   );
@@ -247,13 +237,6 @@ export default function VictimHome({ isOnline, onQueueChanged }) {
       trustedContacts,
     };
 
-    const whatsappUrl = buildWhatsAppUrl({
-      category,
-      peopleCount,
-      hasMedicalNeed,
-      lat: location.lat,
-      lng: location.lng,
-    });
     const contactCount = trustedContacts.length;
 
     setSubmitting(true);
@@ -266,7 +249,6 @@ export default function VictimHome({ isOnline, onQueueChanged }) {
           type: 'queued',
           text: 'Queued Offline — Will Auto-Sync as soon as your connection returns.',
           notifiedCount: contactCount,
-          whatsappUrl,
         });
         setNotes('');
         return;
@@ -277,7 +259,6 @@ export default function VictimHome({ isOnline, onQueueChanged }) {
         type: 'sent',
         text: `SOS sent! Assigned live triage priority score: ${data.triageScore}/100.`,
         notifiedCount: contactCount,
-        whatsappUrl,
       });
       setNotes('');
     } catch (err) {
@@ -288,7 +269,6 @@ export default function VictimHome({ isOnline, onQueueChanged }) {
           type: 'queued',
           text: 'Queued Offline — Will Auto-Sync once the Beacon30 server is reachable.',
           notifiedCount: contactCount,
-          whatsappUrl,
         });
         setNotes('');
       } else {
@@ -531,26 +511,14 @@ export default function VictimHome({ isOnline, onQueueChanged }) {
                       <BellRing className="h-3.5 w-3.5 text-sky-300" />
                       {feedback.notifiedCount > 0
                         ? feedback.type === 'sent'
-                          ? `${feedback.notifiedCount} trusted ${
+                          ? `Automatic Email & SMS alerts dispatched to ${feedback.notifiedCount} trusted ${
                               feedback.notifiedCount === 1 ? 'contact' : 'contacts'
-                            } notified`
-                          : `${feedback.notifiedCount} trusted ${
+                            }`
+                          : `Automatic Email & SMS alerts queued for ${feedback.notifiedCount} trusted ${
                               feedback.notifiedCount === 1 ? 'contact' : 'contacts'
-                            } queued to notify`
-                        : '0 trusted contacts saved'}
+                            } (will auto-dispatch when online)`
+                        : 'No trusted contacts saved for Email & SMS alerts'}
                     </span>
-
-                    {feedback.whatsappUrl && (
-                      <a
-                        href={feedback.whatsappUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 rounded-full bg-emerald-600 px-3 py-1 text-xs font-bold text-white transition hover:bg-emerald-500"
-                      >
-                        <MessageCircle className="h-3.5 w-3.5" />
-                        Share via WhatsApp
-                      </a>
-                    )}
                   </div>
                 )}
               </div>

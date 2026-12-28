@@ -9,30 +9,34 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function formatPhoneNumber(rawPhone) {
+  if (typeof rawPhone !== 'string') return '';
+  const cleaned = rawPhone.replace(/[\s\-()]/g, '').trim();
+  if (!cleaned) return '';
+  if (cleaned.startsWith('+')) return cleaned;
+  if (/^\d{10}$/.test(cleaned)) return `+91${cleaned}`;
+  return cleaned;
+}
+
 /**
- * Emails all trusted contacts attached to an SOS request over HTTPS via the Brevo REST API.
+ * Emails (Brevo HTTPS API) and texts (Twilio HTTPS API) all trusted contacts attached to an SOS request.
  * Gracefully logs and exits without throwing if credentials are missing or a request fails.
  */
 async function sendTrustedContactAlerts(sos) {
   try {
-    const contacts = Array.isArray(sos?.trustedContacts)
-      ? sos.trustedContacts.filter(
-          (c) => c && typeof c.email === 'string' && c.email.trim().length > 0
-        )
+    const allContacts = Array.isArray(sos?.trustedContacts)
+      ? sos.trustedContacts.filter(Boolean)
       : [];
 
-    if (contacts.length === 0) {
-      return { sent: 0, skipped: true };
-    }
+    const emailContacts = allContacts.filter(
+      (c) => typeof c.email === 'string' && c.email.trim().length > 0
+    );
+    const smsContacts = allContacts.filter(
+      (c) => formatPhoneNumber(c.phone).length > 0
+    );
 
-    const apiKey = process.env.BREVO_API_KEY;
-    const senderEmail = process.env.EMAIL_USER;
-
-    if (!apiKey || !senderEmail) {
-      console.warn(
-        '[notificationService] BREVO_API_KEY or EMAIL_USER is missing; skipping trusted contact email alerts.'
-      );
-      return { sent: 0, skipped: true };
+    if (emailContacts.length === 0 && smsContacts.length === 0) {
+      return { emailSent: 0, smsSent: 0, skipped: true };
     }
 
     const coords = sos.location?.coordinates;
@@ -49,12 +53,25 @@ async function sendTrustedContactAlerts(sos) {
 
     const subject = `URGENT SOS Alert — ${category} (Priority ${triageScore}/100)`;
 
-    const results = await Promise.allSettled(
-      contacts.map(async (contact) => {
-        const contactName = contact.name?.trim() || 'Trusted Contact';
-        const contactEmail = contact.email.trim();
+    let emailSent = 0;
+    let emailFailed = 0;
 
-        const htmlContent = `
+    // 1. Brevo HTTPS Email Alerts
+    if (emailContacts.length > 0) {
+      const apiKey = process.env.BREVO_API_KEY;
+      const senderEmail = process.env.EMAIL_USER;
+
+      if (!apiKey || !senderEmail) {
+        console.warn(
+          '[notificationService] BREVO_API_KEY or EMAIL_USER is missing; skipping trusted contact email alerts.'
+        );
+      } else {
+        const emailResults = await Promise.allSettled(
+          emailContacts.map(async (contact) => {
+            const contactName = contact.name?.trim() || 'Trusted Contact';
+            const contactEmail = contact.email.trim();
+
+            const htmlContent = `
           <div style="font-family: Arial, sans-serif; color: #0f172a; line-height: 1.5; max-width: 560px;">
             <div style="background: #dc2626; color: #ffffff; padding: 14px 18px; border-radius: 10px 10px 0 0;">
               <h2 style="margin: 0; font-size: 18px;">Beacon30 Urgent SOS Alert</h2>
@@ -102,58 +119,129 @@ async function sendTrustedContactAlerts(sos) {
           </div>
         `;
 
-        const response = await fetch(BREVO_EMAIL_URL, {
-          method: 'POST',
-          headers: {
-            accept: 'application/json',
-            'content-type': 'application/json',
-            'api-key': apiKey,
-          },
-          body: JSON.stringify({
-            sender: {
-              name: 'Beacon30 Emergency Alert',
-              email: senderEmail,
-            },
-            to: [
-              {
-                email: contactEmail,
-                name: contactName,
+            const response = await fetch(BREVO_EMAIL_URL, {
+              method: 'POST',
+              headers: {
+                accept: 'application/json',
+                'content-type': 'application/json',
+                'api-key': apiKey,
               },
-            ],
-            subject,
-            htmlContent,
-          }),
+              body: JSON.stringify({
+                sender: {
+                  name: 'Beacon30 Emergency Alert',
+                  email: senderEmail,
+                },
+                to: [
+                  {
+                    email: contactEmail,
+                    name: contactName,
+                  },
+                ],
+                subject,
+                htmlContent,
+              }),
+            });
+
+            if (!response.ok) {
+              const errorBody = await response.text();
+              throw new Error(
+                `Brevo API rejected request (${response.status} ${response.statusText}): ${errorBody}`
+              );
+            }
+
+            console.log(
+              `[notificationService] Sent SOS alert email to ${contactEmail} via Brevo (status ${response.status}).`
+            );
+          })
+        );
+
+        emailResults.forEach((result, idx) => {
+          if (result.status === 'fulfilled') {
+            emailSent += 1;
+          } else {
+            emailFailed += 1;
+            console.error(
+              `[notificationService] Failed to email trusted contact ${emailContacts[idx].email}:`,
+              result.reason?.message || result.reason
+            );
+          }
         });
-
-        if (!response.ok) {
-          const errorBody = await response.text();
-          throw new Error(
-            `Brevo API rejected request (${response.status} ${response.statusText}): ${errorBody}`
-          );
-        }
-
-        console.log(
-          `[notificationService] Sent SOS alert email to ${contactEmail} via Brevo (status ${response.status}).`
-        );
-      })
-    );
-
-    let sent = 0;
-    results.forEach((result, idx) => {
-      if (result.status === 'fulfilled') {
-        sent += 1;
-      } else {
-        console.error(
-          `[notificationService] Failed to email trusted contact ${contacts[idx].email}:`,
-          result.reason?.message || result.reason
-        );
       }
-    });
+    }
 
-    return { sent, failed: results.length - sent };
+    // 2. Twilio HTTPS SMS Alerts
+    let smsSent = 0;
+    let smsFailed = 0;
+
+    if (smsContacts.length > 0) {
+      const twilioSid = process.env.TWILIO_ACCOUNT_SID;
+      const twilioToken = process.env.TWILIO_AUTH_TOKEN;
+      const twilioFrom = process.env.TWILIO_PHONE_NUMBER;
+
+      if (!twilioSid || !twilioToken || !twilioFrom) {
+        console.warn(
+          '[notificationService] TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, or TWILIO_PHONE_NUMBER is missing; skipping SMS alerts.'
+        );
+      } else {
+        const twilioUrl = `https://api.twilio.com/2010-04-01/Accounts/${twilioSid}/Messages.json`;
+        const authHeader = `Basic ${Buffer.from(`${twilioSid}:${twilioToken}`).toString('base64')}`;
+        const medicalText = sos.hasMedicalNeed ? 'Medical: YES' : 'Medical: NO';
+        const smsBody = [
+          `Beacon30 SOS: ${category}`,
+          `People: ${peopleCount}`,
+          medicalText,
+          mapsUrl ? `Map: ${mapsUrl}` : 'Location unavailable',
+        ].join(' | ');
+
+        const smsResults = await Promise.allSettled(
+          smsContacts.map(async (contact) => {
+            const toNumber = formatPhoneNumber(contact.phone);
+            const form = new URLSearchParams({
+              From: twilioFrom,
+              To: toNumber,
+              Body: smsBody,
+            });
+
+            const response = await fetch(twilioUrl, {
+              method: 'POST',
+              headers: {
+                Authorization: authHeader,
+                'Content-Type': 'application/x-www-form-urlencoded',
+              },
+              body: form.toString(),
+            });
+
+            if (!response.ok) {
+              const errorBody = await response.text();
+              throw new Error(
+                `Twilio API rejected request (${response.status} ${response.statusText}): ${errorBody}`
+              );
+            }
+
+            console.log(
+              `[notificationService] Sent SOS alert SMS to ${toNumber} via Twilio (status ${response.status}).`
+            );
+          })
+        );
+
+        smsResults.forEach((result, idx) => {
+          if (result.status === 'fulfilled') {
+            smsSent += 1;
+          } else {
+            smsFailed += 1;
+            console.error(
+              `[notificationService] Failed to SMS trusted contact ${formatPhoneNumber(smsContacts[idx].phone)}:`,
+              result.reason?.message || result.reason
+            );
+          }
+        });
+      }
+    }
+
+    return { emailSent, emailFailed, smsSent, smsFailed };
   } catch (err) {
     console.error('[notificationService] Unexpected error sending alerts:', err.message);
-    return { sent: 0, error: err.message };
+    return { emailSent: 0, smsSent: 0, error: err.message };
   }
 }
 
